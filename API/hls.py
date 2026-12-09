@@ -6,7 +6,7 @@ import threading
 from ffmpeg_bin import ffmpeg_available, ffmpeg_path
 
 HLS_DIR = "./hls"
-HLS_VERSION = "2"
+HLS_VERSION = "3"
 SEGMENT_SECONDS = 4
 
 VARIANTS = [
@@ -113,9 +113,14 @@ def _encode_variant(source_path, work_dir, variant):
     last_error = None
 
     for profile in profiles:
+        # ffmpeg resolves -hls_fmp4_init_filename against the working directory,
+        # not the playlist directory, so run inside the variant directory. The
+        # playlist's EXT-X-MAP URI stays "init.mp4" and the file lands beside it
+        # instead of in the server's CWD, where every variant overwrote one copy
+        # and the init segment 404'd for players.
         cmd = [
             ff, "-y", "-loglevel", "error",
-            "-i", source_path,
+            "-i", os.path.abspath(source_path),
             "-vn",
             "-c:a", "aac",
             "-profile:a", profile,
@@ -128,13 +133,17 @@ def _encode_variant(source_path, work_dir, variant):
             "-hls_segment_type", "fmp4",
             "-hls_fmp4_init_filename", "init.mp4",
             "-hls_flags", "independent_segments",
-            "-hls_segment_filename", os.path.join(variant_dir, "seg%04d.m4s"),
-            os.path.join(variant_dir, "playlist.m3u8"),
+            "-hls_segment_filename", "seg%04d.m4s",
+            "playlist.m3u8",
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode == 0 and os.path.exists(os.path.join(variant_dir, "playlist.m3u8")):
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=variant_dir)
+        if (
+            result.returncode == 0
+            and os.path.exists(os.path.join(variant_dir, "playlist.m3u8"))
+            and os.path.exists(os.path.join(variant_dir, "init.mp4"))
+        ):
             return
-        last_error = (result.stderr or "").strip()
+        last_error = (result.stderr or "").strip() or "init segment or playlist missing"
         print(f"HLS encode fallback for {variant['name']} profile {profile}: {last_error}")
 
     raise RuntimeError(f"ffmpeg failed for {variant['name']}: {last_error}")

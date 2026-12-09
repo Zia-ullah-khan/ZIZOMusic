@@ -7,11 +7,14 @@ from pydantic import BaseModel
 from collections import OrderedDict
 import os
 import re
+import secrets
 import time
 import asyncio
 import json
 import YouTubeMusicAPI
+import yt_dlp
 from ytmusicapi import YTMusic
+import download as download_module
 from download import download_audio_from_url
 from fuzzy_search import rank_suggestions
 from recommendation_engine import RecommendationEngine
@@ -71,6 +74,18 @@ PREFETCH_SCORE_THRESHOLD = 0.85
 
 _suggestion_cache = OrderedDict()
 _prefetching = set()
+
+_last_resolve_error = None
+
+
+def record_resolve_error(song_name, error):
+    global _last_resolve_error
+    _last_resolve_error = {
+        "song": song_name,
+        "error": f"{type(error).__name__}: {error}",
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    print(f"Resolve failed for '{song_name}': {error}")
 
 
 class PrefetchRequest(BaseModel):
@@ -256,7 +271,7 @@ async def prefetch_audio(video_id, play_key):
                 loop = asyncio.get_running_loop()
                 await loop.run_in_executor(None, hls.build_hls, target_file, False)
     except Exception as e:
-        print(f"Prefetch failed for {video_id}: {e}")
+        record_resolve_error(play_key or video_id, e)
     finally:
         _prefetching.discard(video_id)
 
@@ -361,7 +376,7 @@ async def prewarm_song(song_name: str):
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, hls.build_hls, target_file, False)
     except Exception as e:
-        print(f"Prewarm failed for {song_name}: {e}")
+        record_resolve_error(song_name, e)
 
 
 @app.get("/recommend")
@@ -465,7 +480,11 @@ async def play_song(request: Request, song_name: str):
     try:
         target_file = await get_song_path(song_name, user_id)
     except RuntimeError as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        record_resolve_error(song_name, e)
+        # 503, not 502: Cloudflare replaces an origin 502 with its own error page,
+        # which drops the CORS headers and the detail, so the browser reports a
+        # misleading CORS failure instead of the real reason.
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
     if not target_file or not os.path.exists(target_file):
         raise HTTPException(status_code=404, detail="Song not found")
@@ -548,7 +567,11 @@ async def stream_song(request: Request, song_name: str):
     song_name = sanitize_song_name(song_name)
     require_media_access(request, f"stream:{song_name}")
     user_id = session_from_request(request)
-    target_file = await get_song_path(song_name, user_id)
+    try:
+        target_file = await get_song_path(song_name, user_id)
+    except RuntimeError as e:
+        record_resolve_error(song_name, e)
+        raise HTTPException(status_code=503, detail=str(e)) from e
     if target_file and os.path.exists(target_file):
         ext = os.path.splitext(target_file)[1].lower()
         media_type = STREAM_MIME.get(ext, "application/octet-stream")
@@ -583,6 +606,82 @@ async def home(request: Request):
     </html>
     """
     return HTMLResponse(content=html_content, status_code=200)
+
+def _error_cors_headers(request: Request):
+    """CORS headers for error responses.
+
+    Unhandled exceptions are turned into a response above the CORS middleware,
+    so without this the browser sees a CORS failure instead of the real status.
+    """
+    origin = request.headers.get("origin")
+    if not origin or origin not in cors_origins():
+        return {}
+    return {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Allow-Credentials": "true",
+        "Vary": "Origin",
+    }
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    print(f"Unhandled error on {request.method} {request.url.path}: {type(exc).__name__}: {exc}")
+    return JSONResponse(
+        {"detail": "Internal server error"},
+        status_code=500,
+        headers=_error_cors_headers(request),
+    )
+
+
+@app.get("/diag")
+async def diagnostics(request: Request, probe: str = ""):
+    """Environment report for the deployed API. Needs ZIZO_DIAG_TOKEN or ZIZO_DEBUG."""
+    expected = os.environ.get("ZIZO_DIAG_TOKEN", "").strip()
+    supplied = request.headers.get("x-diag-token", "").strip()
+    if not _DEBUG and not (expected and secrets.compare_digest(expected, supplied)):
+        raise HTTPException(status_code=404, detail="Not found")
+
+    enforce_rate_limit(request, "diag", 6, 60)
+
+    try:
+        songs = [name for name in os.listdir(SONGS_DIR) if not name.startswith(".")]
+    except OSError:
+        songs = []
+    try:
+        renditions = os.listdir(hls.HLS_DIR)
+    except OSError:
+        renditions = []
+
+    payload = {
+        "ffmpeg": hls.ffmpeg_path(),
+        "js_runtimes": sorted(download_module.detected_js_runtimes().keys()),
+        "yt_dlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
+        "cookies_configured": bool(os.environ.get("ZIZO_YTDLP_COOKIES", "").strip()),
+        "po_tokens_configured": len(download_module.configured_po_tokens()),
+        "proxy_configured": bool(os.environ.get("ZIZO_YTDLP_PROXY", "").strip()),
+        "songs_cached": len(songs),
+        "hls_renditions": len(renditions),
+        "mappings": len(load_mappings()),
+        "last_resolve_error": _last_resolve_error,
+    }
+
+    if probe:
+        loop = asyncio.get_running_loop()
+        try:
+            search = await loop.run_in_executor(None, YouTubeMusicAPI.search, probe)
+            url = (search or {}).get("url")
+            payload["probe"] = {"query": probe, "url": url}
+            if url:
+                payload["probe"]["attempts"] = await loop.run_in_executor(
+                    None, download_module.probe_extraction, url, SONGS_DIR
+                )
+            else:
+                payload["probe"]["error"] = "search returned no url"
+        except Exception as e:
+            payload["probe"] = {"query": probe, "error": f"{type(e).__name__}: {e}"}
+
+    return JSONResponse(payload)
+
 
 @app.exception_handler(404)
 async def custom_404_handler(request: Request, exc: HTTPException):

@@ -191,12 +191,23 @@ def signed_hls_master_path(song_id):
     return f"/hls/{song_id}/master.m3u8?{query}"
 
 
+_M3U8_URI_ATTR = re.compile(r'URI="([^"?]+)"')
+
+
 def rewrite_m3u8(body, exp, sig):
     query = f"exp={exp}&sig={sig}"
     lines = []
     for line in body.splitlines():
         stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "?" in stripped:
+        if not stripped:
+            lines.append(line)
+            continue
+        if stripped.startswith("#"):
+            # Tag attributes carry resources too (the fMP4 init segment in
+            # EXT-X-MAP), so they need the signature as much as segment lines.
+            lines.append(_M3U8_URI_ATTR.sub(lambda m: f'URI="{m.group(1)}?{query}"', line))
+            continue
+        if "?" in stripped:
             lines.append(line)
             continue
         lines.append(f"{stripped}?{query}")

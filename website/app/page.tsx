@@ -294,6 +294,37 @@ function formatTime(seconds: number): string
     return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
+function resolveErrorMessage(status: number, body: string): string
+{
+    let detail = "";
+    try
+    {
+        const parsed = JSON.parse(body);
+        if (parsed && typeof parsed.detail === "string")
+        {
+            detail = parsed.detail;
+        }
+    }
+    catch
+    {
+        detail = "";
+    }
+
+    if (status === 404)
+    {
+        return "That track could not be found.";
+    }
+    if (status === 429)
+    {
+        return "Too many requests, give it a moment.";
+    }
+    if (status === 503)
+    {
+        return detail || "The server could not fetch this track's audio.";
+    }
+    return detail || `The server could not play this track (HTTP ${status}).`;
+}
+
 function greetingForHour(hour: number): string
 {
     if (hour < 12)
@@ -486,6 +517,7 @@ export default function Home()
     const [newAlbumCover, setNewAlbumCover] = useState(ALBUM_PRESETS[0]);
     const [modalError, setModalError] = useState("");
     const [playStatus, setPlayStatus] = useState<PlayStatus>("idle");
+    const [playError, setPlayError] = useState("");
     const [recentTracks, setRecentTracks] = useState<LibraryTrack[]>([]);
     const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
     const [recsLoading, setRecsLoading] = useState(true);
@@ -893,6 +925,7 @@ export default function Home()
         setQuery(track.query);
         setCurrentSong(track);
         setPlayStatus("finding");
+        setPlayError("");
         setSuggestions([]);
         setRecommendations((prev) => prev.filter((item) => trackKey(item) !== track.query));
         addToHistory(track);
@@ -923,12 +956,15 @@ export default function Home()
             }
             else
             {
-                console.log("Stream resolve failed", playRes.status, await playRes.text().catch(() => ""));
+                const body = await playRes.text().catch(() => "");
+                console.log("Stream resolve failed", playRes.status, body);
+                setPlayError(resolveErrorMessage(playRes.status, body));
             }
         }
         catch (error)
         {
             console.log("Stream resolve failed", error);
+            setPlayError("Could not reach the music server.");
         }
 
         const applyMetadata = (info: SongInfo | null) =>
@@ -2249,7 +2285,7 @@ export default function Home()
                             <div className="min-w-0">
                                 <p className="text-sm font-medium truncate">{displaySong?.title}</p>
                                 <p className="text-xs text-gray-400 truncate">
-                                    {playStatus === "error" ? "Could not play this track" : displaySong?.artist || playerStatusLabel}
+                                    {playStatus === "error" ? (playError || "Could not play this track") : displaySong?.artist || playerStatusLabel}
                                 </p>
                             </div>
                         </button>
@@ -2512,7 +2548,7 @@ export default function Home()
 
                         {playStatus === "error" && (
                             <div className="mx-2 mb-3 flex items-center justify-between gap-3 rounded-xl bg-red-500/10 border border-red-500/20 px-3 py-2">
-                                <p className="text-xs text-red-300">Could not play this track.</p>
+                                <p className="text-xs text-red-300">{playError || "Could not play this track."}</p>
                                 <button
                                     type="button"
                                     onClick={() => playSong(asTrack(currentSong, lastQueryRef.current))}

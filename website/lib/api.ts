@@ -63,6 +63,12 @@ export async function apiFetch(path: string, init: RequestInit = {}, attempts = 
             {
                 return response;
             }
+            if (response.status === 503)
+            {
+                // The API resolved the request and told us the source failed.
+                // Retrying just repeats a failing download on the server.
+                return response;
+            }
             lastError = new Error(`HTTP ${response.status}`);
         }
         catch (error)
