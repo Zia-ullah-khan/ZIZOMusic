@@ -74,6 +74,12 @@ PAGE_HEADERS = {
 
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9.\-]+(?::\d{1,5})?$")
 
+# Where the QR code points. Phones leave the party Wi-Fi, and guests scan from
+# wherever they are, so the code encodes the public API host by default rather
+# than whichever host the TV happens to have loaded /party from. Override with
+# ZIZO_PARTY_PUBLIC_URL for a LAN-only party, e.g. http://192.168.1.50:8000
+DEFAULT_PUBLIC_URL = "https://api.zizomusic.com"
+
 router = APIRouter()
 
 # Injected by stream.py so this module never imports it back (no import cycle).
@@ -218,21 +224,16 @@ def _page(filename):
         return HTMLResponse(content=handle.read(), headers=dict(PAGE_HEADERS))
 
 
-def _remote_url(request: Request):
+def _remote_url():
     configured = os.environ.get("ZIZO_PARTY_PUBLIC_URL", "").strip().rstrip("/")
     if configured:
-        return f"{configured}/remote"
+        scheme, _, host = configured.partition("://")
+        if scheme not in ("http", "https") or not HOST_PATTERN.match(host):
+            print(f"Ignoring malformed ZIZO_PARTY_PUBLIC_URL: {configured}")
+        else:
+            return f"{configured}/remote"
 
-    forwarded = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-    scheme = forwarded or request.url.scheme
-    if scheme not in ("http", "https"):
-        scheme = "http"
-    host = (request.headers.get("host") or request.url.netloc or "").strip()
-    # TrustedHostMiddleware has already vetted Host, but keep the QR payload
-    # strictly to a hostname[:port] shape regardless.
-    if not HOST_PATTERN.match(host):
-        raise HTTPException(status_code=400, detail="Unsupported host")
-    return f"{scheme}://{host}/remote"
+    return f"{DEFAULT_PUBLIC_URL}/remote"
 
 
 def _discard_future(future):
@@ -369,7 +370,7 @@ async def party_qr(request: Request):
     try:
         # quiet=4 is the quiet zone the QR spec requires; the TV panel behind the
         # code is dark, so the white margin is all a phone scanner has to find it.
-        markup = qr.svg(_remote_url(request), scale=4, quiet=4)
+        markup = qr.svg(_remote_url(), scale=4, quiet=4)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return Response(
@@ -390,7 +391,7 @@ async def party_state(request: Request):
         "queue": snapshot["queue"],
         "clients": counts,
         "photos": len(_list_photos()),
-        "remote_url": _remote_url(request),
+        "remote_url": _remote_url(),
     }
     return attach_session_if_needed(
         JSONResponse(payload, headers={"Cache-Control": "no-store"}), request, token

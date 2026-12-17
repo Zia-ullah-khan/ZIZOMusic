@@ -406,7 +406,12 @@ body { color: #fff; font-family: sans-serif; }
     /* ---------- boot ---------- */
 
     function boot() {
-        qrUrl.textContent = location.host + "/remote";
+        /* Caption comes from the server so it always matches the QR payload,
+           which is the public API host rather than whatever host loaded /party. */
+        request("GET", "/api/party/state", null, function (data) {
+            var target = (data && data.remote_url) || (location.origin + "/remote");
+            qrUrl.textContent = target.replace(/^https?:\/\//, "");
+        });
         try { token = window.localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { token = ""; }
 
         request("POST", "/session?client=native", null, function (data) {

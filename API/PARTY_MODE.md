@@ -55,8 +55,10 @@ which invalidates every session token and signed media URL on restart.
 
 Then on the TV browser open `http://<LAN_IP>:8000/party` and press **Start
 Party** with the remote (OK / Enter). That one gesture unlocks audio autoplay and
-requests fullscreen. Guests scan the QR in the bottom-right corner, which points
-at `http://<LAN_IP>:8000/remote`.
+requests fullscreen. Guests scan the QR in the bottom-right corner. It points at
+`https://api.zizomusic.com/remote` by default, whatever host the TV loaded
+/party from; set `ZIZO_PARTY_PUBLIC_URL=http://<LAN_IP>:8000` to point it at this
+machine instead for a LAN-only party.
 
 ## Environment variables
 
@@ -66,7 +68,7 @@ at `http://<LAN_IP>:8000/remote`.
 | `ZIZO_PARTY_PHOTOS_DIR` | `./party_1080p` | Where the resized photos live. |
 | `ZIZO_PARTY_RAW_DIR` | `./party_raw` | Default source for the resizer script. |
 | `ZIZO_PARTY_PORTS` | `8000,3000` | Ports added to the LAN CORS origins. |
-| `ZIZO_PARTY_PUBLIC_URL` | unset | Override the base URL encoded in the QR code. |
+| `ZIZO_PARTY_PUBLIC_URL` | `https://api.zizomusic.com` | Base URL encoded in the QR code. Set it to `http://<LAN_IP>:8000` for a LAN-only party. |
 | `ZIZO_SECRET_KEY` | ephemeral | HMAC key for sessions and signed media URLs. |
 
 ## How the security model is kept
