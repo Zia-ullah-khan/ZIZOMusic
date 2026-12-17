@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070708">
+<meta name="color-scheme" content="dark">
+<title>ZIZO Party Remote</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html { background: #070708; }
+body {
+    background: #070708;
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100%;
+    padding: 0 16px calc(176px + env(safe-area-inset-bottom));
+    -webkit-font-smoothing: antialiased;
+}
+
+header { padding: calc(20px + env(safe-area-inset-top)) 0 14px; }
+h1 { font-size: 20px; font-weight: 700; letter-spacing: 0.12em; }
+h1 b { color: #81F7E5; }
+header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
+
+.search { position: relative; margin-bottom: 8px; }
+#q {
+    width: 100%;
+    background: #121214;
+    border: 1px solid #26262c;
+    border-radius: 14px;
+    color: #fff;
+    font-size: 16px; /* 16px keeps iOS Safari from zooming on focus */
+    font-family: inherit;
+    padding: 14px 44px 14px 16px;
+}
+#q::placeholder { color: #5a5a62; }
+#q:focus { outline: none; border-color: #81F7E5; }
+#clear {
+    position: absolute; right: 6px; top: 6px;
+    width: 34px; height: 34px;
+    background: none; border: 0; color: #6c6c77;
+    font-size: 20px; cursor: pointer; display: none;
+}
+
+#hint { font-size: 13px; color: #6c6c77; padding: 28px 4px; text-align: center; line-height: 1.6; }
+#hint b { color: #c9c9d1; font-weight: 600; }
+
+.row {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 8px; border-radius: 14px;
+}
+.row:active { background: rgba(255, 255, 255, 0.05); }
+.art {
+    width: 48px; height: 48px; border-radius: 10px;
+    background: #1c1c20; object-fit: cover; flex: 0 0 48px;
+}
+.meta { flex: 1; min-width: 0; }
+.title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.artist { font-size: 13px; color: #8a8a93; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.btn {
+    border: 0; border-radius: 999px; font-family: inherit;
+    font-size: 13px; font-weight: 700; cursor: pointer;
+    padding: 9px 15px; white-space: nowrap;
+    background: #81F7E5; color: #070708;
+}
+.btn:disabled { opacity: 0.45; }
+.btn.ghost { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.actions { display: flex; gap: 6px; flex: 0 0 auto; }
+
+.skeleton { height: 68px; border-radius: 14px; background: #121214; margin-bottom: 8px; }
+
+#nowWrap {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    background: #0d0d10;
+    border-top: 1px solid #1f1f25;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+}
+#nowRow { display: flex; align-items: center; gap: 12px; }
+#nowArt { width: 46px; height: 46px; border-radius: 10px; background: #1c1c20; object-fit: cover; flex: 0 0 46px; }
+#nowMeta { flex: 1; min-width: 0; }
+#nowLabel { font-size: 10px; color: #6c6c77; letter-spacing: 0.14em; }
+#nowTitle { font-size: 15px; font-weight: 600; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#nowArtist { font-size: 12px; color: #81F7E5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#queueLine { font-size: 12px; color: #6c6c77; margin-top: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+#toast {
+    position: fixed; left: 16px; right: 16px; bottom: calc(190px + env(safe-area-inset-bottom));
+    background: #1c1c20; border: 1px solid #2d2d35; border-radius: 12px;
+    padding: 11px 14px; font-size: 13px; text-align: center;
+    display: none; color: #fff;
+}
+#toast.err { border-color: #5c2b2b; color: #ffb4b4; }
+
+#link { font-size: 11px; color: #3f3f48; text-align: center; padding: 18px 0 4px; }
+</style>
+</head>
+<body>
+
+<header>
+    <h1>ZIZO <b>PARTY</b></h1>
+    <p id="sub">Search and play on the TV</p>
+</header>
+
+<div class="search">
+    <input id="q" type="search" placeholder="Search for a song or artist"
+           autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+           enterkeyhint="search">
+    <button id="clear" type="button" aria-label="Clear">&times;</button>
+</div>
+
+<div id="results"></div>
+<div id="hint">Type a song name, then tap <b>Play</b> to start it on the TV<br>or <b>+</b> to add it to the queue.</div>
+<div id="link"></div>
+
+<div id="toast"></div>
+
+<div id="nowWrap">
+    <div id="nowRow">
+        <img id="nowArt" alt="">
+        <div id="nowMeta">
+            <div id="nowLabel">NOW PLAYING ON TV</div>
+            <div id="nowTitle">Nothing playing</div>
+            <div id="nowArtist"></div>
+        </div>
+        <button id="skip" class="btn ghost" type="button">Skip</button>
+    </div>
+    <div id="queueLine"></div>
+</div>
+
+<script>
+(function () {
+    "use strict";
+
+    var DEBOUNCE_MS = 260;
+    var RECONNECT_MS = 3000;
+    var TOKEN_KEY = "zizoPartyToken";
+
+    var q = document.getElementById("q");
+    var clearBtn = document.getElementById("clear");
+    var results = document.getElementById("results");
+    var hint = document.getElementById("hint");
+    var toast = document.getElementById("toast");
+    var nowArt = document.getElementById("nowArt");
+    var nowTitle = document.getElementById("nowTitle");
+    var nowArtist = document.getElementById("nowArtist");
+    var skipBtn = document.getElementById("skip");
+    var queueLine = document.getElementById("queueLine");
+    var link = document.getElementById("link");
+
+    var token = "";
+    var socket = null;
+    var reconnectTimer = null;
+    var searchTimer = null;
+    var searchSeq = 0;
+    var toastTimer = null;
+
+    try { token = window.localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { token = ""; }
+
+    function showToast(text, isError) {
+        toast.textContent = text;
+        toast.className = isError ? "err" : "";
+        toast.style.display = "block";
+        if (toastTimer) { clearTimeout(toastTimer); }
+        toastTimer = setTimeout(function () { toast.style.display = "none"; }, 2600);
+    }
+
+    function authHeaders(extra) {
+        var headers = extra || {};
+        if (token) { headers.Authorization = "Bearer " + token; }
+        return headers;
+    }
+
+    /* The remote only ever sends a song name; the server resolves it and signs
+       the media URL. No stream URL is ever constructed on the phone. */
+    function api(method, path, body, retryOnAuth) {
+        var init = { method: method, credentials: "include", headers: authHeaders({}) };
+        if (body) {
+            init.headers["Content-Type"] = "application/json";
+            init.body = JSON.stringify(body);
+        }
+        return fetch(path, init).then(function (response) {
+            if (response.status === 401 && retryOnAuth !== false) {
+                return newSession().then(function () {
+                    return api(method, path, body, false);
+                });
+            }
+            return response;
+        });
+    }
+
+    function newSession() {
+        return fetch("/session?client=native", {
+            method: "POST",
+            credentials: "include",
+            headers: authHeaders({})
+        }).then(function (response) {
+            if (!response.ok) { return null; }
+            return response.json();
+        }).then(function (data) {
+            if (data && data.token) {
+                token = data.token;
+                try { window.localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* ignore */ }
+            }
+            return data;
+        })["catch"](function () { return null; });
+    }
+
+    /* ---------- search ---------- */
+
+    function renderSkeletons() {
+        hint.style.display = "none";
+        results.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+    }
+
+    function renderResults(items) {
+        results.innerHTML = "";
+        if (!items || items.length === 0) {
+            hint.textContent = "No matches. Try a different spelling.";
+            hint.style.display = "block";
+            return;
+        }
+        hint.style.display = "none";
+
+        items.forEach(function (item) {
+            var song = ((item.title || "") + " " + (item.artist || "")).trim() || item.title || "";
+            if (!song) { return; }
+
+            var row = document.createElement("div");
+            row.className = "row";
+
+            if (item.thumbnail) {
+                var art = document.createElement("img");
+                art.className = "art";
+                art.src = item.thumbnail;
+                art.alt = "";
+                row.appendChild(art);
+            } else {
+                var blank = document.createElement("div");
+                blank.className = "art";
+                row.appendChild(blank);
+            }
+
+            var meta = document.createElement("div");
+            meta.className = "meta";
+            var title = document.createElement("div");
+            title.className = "title";
+            title.textContent = item.title || song;
+            var artist = document.createElement("div");
+            artist.className = "artist";
+            artist.textContent = item.artist || "";
+            meta.appendChild(title);
+            meta.appendChild(artist);
+            row.appendChild(meta);
+
+            var actions = document.createElement("div");
+            actions.className = "actions";
+
+            var queueButton = document.createElement("button");
+            queueButton.className = "btn ghost";
+            queueButton.type = "button";
+            queueButton.textContent = "+";
+            queueButton.setAttribute("aria-label", "Add to queue");
+            queueButton.onclick = function () { sendSong("/api/party/queue", song, queueButton, "Queued"); };
+
+            var playButton = document.createElement("button");
+            playButton.className = "btn";
+            playButton.type = "button";
+            playButton.textContent = "Play on TV";
+            playButton.onclick = function () { sendSong("/api/party/play", song, playButton, "Playing on TV"); };
+
+            actions.appendChild(queueButton);
+            actions.appendChild(playButton);
+            row.appendChild(actions);
+            results.appendChild(row);
+        });
+    }
+
+    function search(text) {
+        var seq = ++searchSeq;
+        renderSkeletons();
+        api("GET", "/search/suggestions?q=" + encodeURIComponent(text) + "&limit=8").then(function (response) {
+            if (!response.ok) { throw new Error("HTTP " + response.status); }
+            return response.json();
+        }).then(function (data) {
+            if (seq !== searchSeq) { return; }
+            renderResults(data && data.suggestions);
+        })["catch"](function () {
+            if (seq !== searchSeq) { return; }
+            results.innerHTML = "";
+            hint.textContent = "Search failed. Check the Wi-Fi connection.";
+            hint.style.display = "block";
+        });
+    }
+
+    q.addEventListener("input", function () {
+        var text = q.value.trim();
+        clearBtn.style.display = q.value ? "block" : "none";
+        if (searchTimer) { clearTimeout(searchTimer); }
+        if (text.length < 2) {
+            searchSeq++;
+            results.innerHTML = "";
+            hint.innerHTML = "Type a song name, then tap <b>Play</b> to start it on the TV<br>or <b>+</b> to add it to the queue.";
+            hint.style.display = "block";
+            return;
+        }
+        searchTimer = setTimeout(function () { search(text); }, DEBOUNCE_MS);
+    });
+
+    q.addEventListener("keydown", function (event) {
+        if (event.key === "Enter") { q.blur(); }
+    });
+
+    clearBtn.addEventListener("click", function () {
+        q.value = "";
+        clearBtn.style.display = "none";
+        searchSeq++;
+        results.innerHTML = "";
+        hint.innerHTML = "Type a song name, then tap <b>Play</b> to start it on the TV<br>or <b>+</b> to add it to the queue.";
+        hint.style.display = "block";
+        q.focus();
+    });
+
+    /* ---------- commands ---------- */
+
+    function sendSong(path, song, button, okText) {
+        var label = button.textContent;
+        button.disabled = true;
+        button.textContent = "...";
+        api("POST", path, { song: song }).then(function (response) {
+            return response.json()["catch"](function () { return {}; }).then(function (data) {
+                return { ok: response.ok, status: response.status, data: data };
+            });
+        }).then(function (result) {
+            if (result.ok) {
+                showToast(okText, false);
+            } else if (result.status === 503) {
+                showToast("Could not fetch that song. Try another.", true);
+            } else if (result.status === 429) {
+                showToast("Slow down a second.", true);
+            } else {
+                showToast((result.data && result.data.detail) || "That did not work.", true);
+            }
+        })["catch"](function () {
+            showToast("No connection to the party server.", true);
+        })["finally"](function () {
+            button.disabled = false;
+            button.textContent = label;
+        });
+    }
+
+    skipBtn.addEventListener("click", function () {
+        skipBtn.disabled = true;
+        api("POST", "/api/party/skip", {}).then(function (response) {
+            if (!response.ok) { throw new Error("HTTP " + response.status); }
+            showToast("Skipped", false);
+        })["catch"](function () {
+            showToast("Skip failed.", true);
+        })["finally"](function () { skipBtn.disabled = false; });
+    });
+
+    /* ---------- live state ---------- */
+
+    function renderNow(track) {
+        if (!track) {
+            nowTitle.textContent = "Nothing playing";
+            nowArtist.textContent = "";
+            nowArt.removeAttribute("src");
+            skipBtn.disabled = true;
+            return;
+        }
+        nowTitle.textContent = track.title || track.song || "";
+        nowArtist.textContent = track.artist || "";
+        if (track.thumbnail) { nowArt.src = track.thumbnail; } else { nowArt.removeAttribute("src"); }
+        skipBtn.disabled = false;
+    }
+
+    function renderQueue(queue) {
+        if (!queue || queue.length === 0) {
+            queueLine.textContent = "";
+            return;
+        }
+        var names = queue.slice(0, 3).map(function (entry) { return entry.title || entry.song; });
+        var text = "Up next: " + names.join(" · ");
+        if (queue.length > 3) { text += " +" + (queue.length - 3) + " more"; }
+        queueLine.textContent = text;
+    }
+
+    function scheduleReconnect() {
+        if (reconnectTimer) { return; }
+        reconnectTimer = setTimeout(function () {
+            reconnectTimer = null;
+            connect();
+        }, RECONNECT_MS);
+    }
+
+    function connect() {
+        var scheme = location.protocol === "https:" ? "wss://" : "ws://";
+        var url = scheme + location.host + "/ws/party?role=remote";
+        if (token) { url += "&token=" + encodeURIComponent(token); }
+
+        try {
+            socket = new WebSocket(url);
+        } catch (e) {
+            scheduleReconnect();
+            return;
+        }
+
+        socket.onmessage = function (event) {
+            var message;
+            try { message = JSON.parse(event.data); } catch (e) { return; }
+            if (!message || !message.type) { return; }
+            if (message.type === "hello") {
+                renderNow(message.current_track);
+                renderQueue(message.queue);
+                return;
+            }
+            if (message.type === "play") {
+                renderNow(message.track);
+                return;
+            }
+            if (message.type === "skip") {
+                renderNow(null);
+                return;
+            }
+            if (message.type === "queue_update") {
+                renderQueue(message.queue);
+            }
+        };
+
+        socket.onclose = function (event) {
+            /* 4401 means the stored token expired: mint a new session first. */
+            if (event && event.code === 4401) {
+                newSession().then(function () { scheduleReconnect(); });
+                return;
+            }
+            scheduleReconnect();
+        };
+        socket.onerror = function () { try { socket.close(); } catch (e) { /* ignore */ } };
+    }
+
+    /* ---------- boot ---------- */
+
+    renderNow(null);
+    link.textContent = location.host;
+
+    function boot() {
+        var ready = token ? Promise.resolve(null) : newSession();
+        ready.then(function () {
+            connect();
+            return api("GET", "/api/party/state");
+        }).then(function (response) {
+            if (!response || !response.ok) { return null; }
+            return response.json();
+        }).then(function (state) {
+            if (!state) { return; }
+            renderNow(state.current_track);
+            renderQueue(state.queue);
+            var sub = document.getElementById("sub");
+            if (state.clients && state.clients.tv === 0) {
+                sub.textContent = "Waiting for the TV to open /party";
+            } else {
+                sub.textContent = "Connected to the TV";
+            }
+        })["catch"](function () { /* the socket keeps retrying on its own */ });
+    }
+
+    boot();
+}());
+</script>
+</body>
+</html>

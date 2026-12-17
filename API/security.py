@@ -1,8 +1,10 @@
 import hmac
 import hashlib
+import ipaddress
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 import uuid
@@ -67,10 +69,85 @@ def _load_secret():
 _SECRET = _load_secret()
 
 
+def party_lan_enabled():
+    """Opt-in LAN hosting for party mode (ZIZO_PARTY_LAN=1).
+
+    Off by default: with it unset nothing below changes, so the host and origin
+    allowlists stay exactly as they are in production.
+    """
+    return os.environ.get("ZIZO_PARTY_LAN", "").lower() in ("1", "true", "yes")
+
+
+def _is_private_ipv4(address):
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return parsed.version == 4 and parsed.is_private and not parsed.is_loopback
+
+
+def lan_hosts():
+    """This machine's private IPv4 addresses, so phones and the TV can reach it.
+
+    Only exact addresses are returned, never a wildcard, and only when
+    ZIZO_PARTY_LAN is set.
+    """
+    if not party_lan_enabled():
+        return []
+
+    addresses = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            addresses.add(info[4][0])
+    except (OSError, socket.gaierror):
+        pass
+
+    # The hostname lookup misses the active interface on some setups; a UDP
+    # socket reveals the address the kernel would route from (no packets sent).
+    probe = None
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("203.0.113.1", 9))
+        addresses.add(probe.getsockname()[0])
+    except OSError:
+        pass
+    finally:
+        if probe is not None:
+            probe.close()
+
+    return sorted(address for address in addresses if _is_private_ipv4(address))
+
+
+def party_lan_ports():
+    raw = os.environ.get("ZIZO_PARTY_PORTS", "8000,3000")
+    ports = []
+    for part in raw.split(","):
+        part = part.strip()
+        if part.isdigit() and 1 <= int(part) <= 65535:
+            ports.append(part)
+    return ports or ["8000"]
+
+
+def lan_origins():
+    origins = []
+    for host in lan_hosts():
+        for port in party_lan_ports():
+            origins.append(f"http://{host}:{port}")
+    return origins
+
+
+def _merge(base, extra):
+    merged = list(base)
+    for item in extra:
+        if item not in merged:
+            merged.append(item)
+    return merged
+
+
 def cors_origins():
     raw = os.environ.get("ZIZO_CORS_ORIGINS", "").strip()
     if not raw:
-        return list(DEFAULT_CORS_ORIGINS)
+        return _merge(DEFAULT_CORS_ORIGINS, lan_origins())
 
     origins = []
     for origin in raw.split(","):
@@ -79,15 +156,16 @@ def cors_origins():
             origins.append(sanitized)
 
     if origins:
-        return origins
-    return list(DEFAULT_CORS_ORIGINS)
+        return _merge(origins, lan_origins())
+    return _merge(DEFAULT_CORS_ORIGINS, lan_origins())
 
 
 def allowed_hosts():
     raw = os.environ.get("ZIZO_ALLOWED_HOSTS", "").strip()
     if not raw:
-        return list(DEFAULT_ALLOWED_HOSTS)
-    return [host.strip() for host in raw.split(",") if host.strip()]
+        return _merge(DEFAULT_ALLOWED_HOSTS, lan_hosts())
+    configured = [host.strip() for host in raw.split(",") if host.strip()]
+    return _merge(configured, lan_hosts())
 
 
 def is_valid_user_id(user_id):

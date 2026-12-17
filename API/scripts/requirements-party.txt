@@ -1,0 +1,4 @@
+# Only needed to run scripts/prepare_party_photos.py. The API itself does not
+# import these, so they are kept out of API/requirements.txt.
+Pillow>=10.0.0
+pillow-heif>=0.16.0   # iPhone .HEIC support; optional, the script skips HEIC without it

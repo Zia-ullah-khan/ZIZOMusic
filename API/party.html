@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZIZO Party</title>
+<style>
+/* Deliberately plain CSS: the TV browser is slow and low on RAM, so there is no
+   blur, no transform animation and no shadow work anywhere on this page. */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #070708; }
+body { color: #fff; font-family: sans-serif; }
+
+#stage { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #070708; }
+#stage img {
+    position: absolute; top: 0; left: 0;
+    width: 100%; height: 100%;
+    object-fit: contain;
+    opacity: 0;
+    transition: opacity 1s ease;
+}
+#stage img.active { opacity: 1; }
+
+#noPhotos {
+    position: absolute; top: 50%; left: 0; width: 100%;
+    margin-top: -40px; text-align: center; color: #5a5a62;
+    font-size: 26px; line-height: 1.5; display: none;
+}
+
+#nowPlaying {
+    position: absolute; left: 36px; bottom: 36px;
+    display: none;
+    background: rgba(7, 7, 8, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 12px 20px 12px 12px;
+    max-width: 44%;
+}
+#npArt {
+    width: 64px; height: 64px; border-radius: 8px; background: #1c1c20;
+    float: left; margin-right: 14px; object-fit: cover;
+}
+#npText { overflow: hidden; }
+#npTitle {
+    font-size: 23px; font-weight: 700; color: #fff;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    max-width: 520px;
+}
+#npArtist {
+    font-size: 17px; color: #81F7E5; margin-top: 4px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    max-width: 520px;
+}
+#npState { font-size: 13px; color: #8a8a93; margin-top: 6px; letter-spacing: 0.08em; }
+
+#qrBox {
+    position: absolute; right: 36px; bottom: 36px;
+    background: rgba(7, 7, 8, 0.82);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 10px;
+    text-align: center;
+}
+#qrBox img { display: block; width: 124px; height: 124px; background: #fff; border-radius: 4px; }
+#qrBox p { font-size: 12px; color: #c9c9d1; margin-top: 7px; letter-spacing: 0.04em; }
+#qrBox span { display: block; font-size: 11px; color: #81F7E5; margin-top: 2px; }
+
+#gate {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    background: #070708; text-align: center;
+}
+#gateInner { position: absolute; top: 50%; left: 0; width: 100%; margin-top: -150px; }
+#gate h1 { font-size: 62px; letter-spacing: 0.14em; color: #fff; }
+#gate h1 b { color: #81F7E5; font-weight: 700; }
+#gate p { font-size: 20px; color: #8a8a93; margin-top: 14px; }
+#startBtn {
+    margin-top: 42px; font-size: 26px; font-weight: 700;
+    color: #070708; background: #81F7E5;
+    border: 4px solid #81F7E5; border-radius: 999px;
+    padding: 16px 54px; cursor: pointer; font-family: inherit;
+}
+/* The TV remote moves focus rather than a pointer, so the focus ring matters. */
+#startBtn:focus { outline: none; border-color: #fff; background: #A9F8FB; }
+#gateNote { font-size: 15px; color: #5a5a62; margin-top: 26px; }
+
+#status {
+    position: absolute; left: 36px; top: 28px;
+    font-size: 13px; color: #5a5a62; letter-spacing: 0.08em; display: none;
+}
+#status.warn { color: #DEC5E3; }
+</style>
+</head>
+<body>
+
+<div id="stage">
+    <img id="imgA" alt="">
+    <img id="imgB" alt="">
+</div>
+
+<p id="noPhotos">No photos yet.<br>Drop 1080p JPEGs into party_1080p/</p>
+
+<div id="status"></div>
+
+<div id="nowPlaying">
+    <img id="npArt" alt="">
+    <div id="npText">
+        <div id="npTitle"></div>
+        <div id="npArtist"></div>
+        <div id="npState"></div>
+    </div>
+</div>
+
+<div id="qrBox">
+    <img id="qrImg" src="/api/party/qr.svg" alt="QR code to the phone remote">
+    <p>SCAN TO ADD SONGS</p>
+    <span id="qrUrl"></span>
+</div>
+
+<audio id="audio" preload="none"></audio>
+
+<div id="gate">
+    <div id="gateInner">
+        <h1>ZIZO <b>PARTY</b></h1>
+        <p>Photo slideshow and guest-controlled music</p>
+        <button id="startBtn" type="button">Start Party</button>
+        <p id="gateNote">Press OK on the remote to allow audio and go fullscreen</p>
+    </div>
+</div>
+
+<script>
+/* Written in conservative ES5 on purpose: this runs on Samsung Tizen's built-in
+   browser, which is several Chromium releases behind a desktop browser. */
+(function () {
+    "use strict";
+
+    var SLIDE_MS = 8000;
+    var PHOTO_REFRESH_MS = 300000;
+    var RECONNECT_MS = 3000;
+    var TOKEN_KEY = "zizoPartyToken";
+    /* 44-byte silent WAV: played inside the Start Party click so the TV browser
+       marks the <audio> element as user-activated and later programmatic
+       play() calls are allowed. */
+    var SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+
+    var imgA = document.getElementById("imgA");
+    var imgB = document.getElementById("imgB");
+    var audio = document.getElementById("audio");
+    var gate = document.getElementById("gate");
+    var startBtn = document.getElementById("startBtn");
+    var statusEl = document.getElementById("status");
+    var noPhotos = document.getElementById("noPhotos");
+    var nowPlaying = document.getElementById("nowPlaying");
+    var npArt = document.getElementById("npArt");
+    var npTitle = document.getElementById("npTitle");
+    var npArtist = document.getElementById("npArtist");
+    var npState = document.getElementById("npState");
+    var qrUrl = document.getElementById("qrUrl");
+
+    var photos = [];
+    var photoIndex = 0;
+    var showingA = true;
+    var slideTimer = null;
+    var started = false;
+    var socket = null;
+    var reconnectTimer = null;
+    var token = "";
+    var currentTrack = null;
+
+    function setStatus(text, warn) {
+        if (!text) {
+            statusEl.style.display = "none";
+            return;
+        }
+        statusEl.textContent = text;
+        statusEl.className = warn ? "warn" : "";
+        statusEl.style.display = "block";
+    }
+
+    function request(method, url, body, onDone) {
+        var xhr = new XMLHttpRequest();
+        xhr.open(method, url, true);
+        xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) { return; }
+            var data = null;
+            if (xhr.status >= 200 && xhr.status < 300) {
+                try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+            }
+            if (onDone) { onDone(data, xhr.status); }
+        };
+        if (body) {
+            xhr.setRequestHeader("Content-Type", "application/json");
+            xhr.send(JSON.stringify(body));
+        } else {
+            xhr.send();
+        }
+    }
+
+    /* ---------- slideshow ---------- */
+
+    function showNext(retries) {
+        if (photos.length === 0) { return; }
+        var attemptsLeft = typeof retries === "number" ? retries : Math.min(photos.length, 5);
+        var incoming = showingA ? imgB : imgA;
+        var outgoing = showingA ? imgA : imgB;
+        var url = photos[photoIndex % photos.length];
+        photoIndex = (photoIndex + 1) % photos.length;
+
+        /* Decode the next photo before swapping, so the crossfade never shows a
+           half-painted image on a slow decoder. */
+        var preload = new Image();
+        preload.onload = function () {
+            incoming.src = url;
+            incoming.className = "active";
+            outgoing.className = "";
+            showingA = !showingA;
+        };
+        preload.onerror = function () {
+            /* A deleted file should not stall the show, but a folder full of
+               broken files must not spin either. */
+            if (attemptsLeft > 1) { showNext(attemptsLeft - 1); }
+        };
+        preload.src = url;
+    }
+
+    function startSlideshow() {
+        if (slideTimer) { clearInterval(slideTimer); }
+        if (photos.length === 0) { return; }
+        showNext();
+        /* Wrapped: some browsers pass a lateness argument to interval callbacks. */
+        slideTimer = setInterval(function () { showNext(); }, SLIDE_MS);
+    }
+
+    function loadPhotos(thenStart) {
+        request("GET", "/api/party/photos", null, function (data) {
+            if (data && data.photos && data.photos.length > 0) {
+                photos = data.photos;
+                photoIndex = 0;
+                noPhotos.style.display = "none";
+                /* Also start here when the list only arrives after Start Party
+                   was pressed, or when photos appear in a folder that was
+                   empty at boot. */
+                if (thenStart || (started && !slideTimer)) { startSlideshow(); }
+            } else {
+                photos = [];
+                noPhotos.style.display = "block";
+            }
+        });
+    }
+
+    /* ---------- now playing ---------- */
+
+    function renderTrack(track) {
+        currentTrack = track;
+        if (!track) {
+            nowPlaying.style.display = "none";
+            return;
+        }
+        npTitle.textContent = track.title || track.song || "";
+        npArtist.textContent = track.artist || "";
+        if (track.thumbnail) {
+            npArt.src = track.thumbnail;
+            npArt.style.display = "block";
+        } else {
+            npArt.removeAttribute("src");
+            npArt.style.display = "none";
+        }
+        nowPlaying.style.display = "block";
+    }
+
+    function setPlayState(text) {
+        npState.textContent = text || "";
+    }
+
+    function playTrack(track) {
+        renderTrack(track);
+        if (!track || !track.url) { return; }
+        setPlayState("LOADING");
+        audio.src = track.url;
+        var attempt = audio.play();
+        if (attempt && attempt["catch"]) {
+            attempt["catch"](function () {
+                setPlayState("PRESS OK TO ALLOW AUDIO");
+                gate.style.display = "block";
+                started = false;
+            });
+        }
+    }
+
+    audio.addEventListener("playing", function () { setPlayState("PLAYING"); });
+    audio.addEventListener("waiting", function () { setPlayState("BUFFERING"); });
+    audio.addEventListener("error", function () { setPlayState("PLAYBACK ERROR"); });
+    audio.addEventListener("ended", function () {
+        setPlayState("");
+        send({ type: "track_ended" });
+    });
+
+    /* ---------- websocket ---------- */
+
+    function send(message) {
+        if (socket && socket.readyState === 1) {
+            try { socket.send(JSON.stringify(message)); } catch (e) { /* ignore */ }
+        }
+    }
+
+    function scheduleReconnect() {
+        if (reconnectTimer) { return; }
+        reconnectTimer = setTimeout(function () {
+            reconnectTimer = null;
+            connect();
+        }, RECONNECT_MS);
+    }
+
+    function connect() {
+        var scheme = location.protocol === "https:" ? "wss://" : "ws://";
+        var url = scheme + location.host + "/ws/party?role=tv";
+        if (token) { url += "&token=" + encodeURIComponent(token); }
+
+        try {
+            socket = new WebSocket(url);
+        } catch (e) {
+            scheduleReconnect();
+            return;
+        }
+
+        socket.onopen = function () { setStatus(""); };
+
+        socket.onmessage = function (event) {
+            var message;
+            try { message = JSON.parse(event.data); } catch (e) { return; }
+            if (!message || !message.type) { return; }
+
+            if (message.type === "hello") {
+                if (message.current_track) { renderTrack(message.current_track); }
+                return;
+            }
+            if (message.type === "play") {
+                playTrack(message.track);
+                return;
+            }
+            if (message.type === "skip") {
+                audio.pause();
+                try { audio.removeAttribute("src"); audio.load(); } catch (e) { /* ignore */ }
+                setPlayState("");
+                renderTrack(null);
+            }
+        };
+
+        socket.onclose = function (event) {
+            setStatus("RECONNECTING", true);
+            if (event && event.code === 4401) {
+                /* Stored token expired: get a fresh one before retrying. */
+                request("POST", "/session?client=native", null, function (data) {
+                    if (data && data.token) {
+                        token = data.token;
+                        try { window.localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* ignore */ }
+                    }
+                    scheduleReconnect();
+                });
+                return;
+            }
+            scheduleReconnect();
+        };
+
+        socket.onerror = function () {
+            try { socket.close(); } catch (e) { /* ignore */ }
+        };
+    }
+
+    /* ---------- start ---------- */
+
+    function unlockAudio() {
+        /* Must happen inside the click handler to count as a user gesture. */
+        audio.src = SILENT_WAV;
+        var attempt = audio.play();
+        if (attempt && attempt["catch"]) {
+            attempt["catch"](function () { /* ignore: resumed when a track arrives */ });
+        }
+    }
+
+    function goFullscreen() {
+        var el = document.documentElement;
+        var fn = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen;
+        if (fn) {
+            try { fn.call(el); } catch (e) { /* TVs may refuse; harmless */ }
+        }
+    }
+
+    function start() {
+        if (started) { return; }
+        started = true;
+        unlockAudio();
+        goFullscreen();
+        gate.style.display = "none";
+        startSlideshow();
+        if (currentTrack) { playTrack(currentTrack); }
+    }
+
+    startBtn.addEventListener("click", start);
+    document.addEventListener("keydown", function (event) {
+        /* 13 = Enter/OK on a TV remote, 32 = space, 415 = Tizen PLAY. */
+        if (!started && (event.keyCode === 13 || event.keyCode === 32 || event.keyCode === 415)) {
+            start();
+        }
+    });
+
+    /* ---------- boot ---------- */
+
+    function boot() {
+        qrUrl.textContent = location.host + "/remote";
+        try { token = window.localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { token = ""; }
+
+        request("POST", "/session?client=native", null, function (data) {
+            if (data && data.token) {
+                token = data.token;
+                try { window.localStorage.setItem(TOKEN_KEY, token); } catch (e) { /* ignore */ }
+            }
+            connect();
+        });
+
+        loadPhotos(false);
+        setInterval(function () { loadPhotos(false); }, PHOTO_REFRESH_MS);
+        startBtn.focus();
+    }
+
+    boot();
+}());
+</script>
+</body>
+</html>

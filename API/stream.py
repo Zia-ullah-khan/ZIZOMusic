@@ -21,6 +21,7 @@ from recommendation_engine import RecommendationEngine
 from thumbs import pick_thumbnail
 from lyrics import lookup_lyrics
 import hls
+import party
 from security import (
     MAX_SONG_NAME_LEN,
     SecurityHeadersMiddleware,
@@ -397,11 +398,8 @@ async def recommend_songs(request: Request, limit: int = 12):
         token,
     )
 
-@app.get("/info/{song_name}")
-async def get_song_info(request: Request, song_name: str):
-    enforce_rate_limit(request, "info", 30, 60)
-    user_id, token = ensure_session(request)
-    song_name = sanitize_song_name(song_name)
+def fetch_track_info(song_name: str):
+    """Blocking metadata lookup for a song name. Shared by /info and party mode."""
     payload = {"title": song_name, "artist": "Unknown", "thumbnail": ""}
     try:
         results = ytmusic.search(song_name, filter='songs', limit=1)
@@ -417,6 +415,19 @@ async def get_song_info(request: Request, song_name: str):
                 "thumbnail": thumbnail_url,
                 "duration": duration
             }
+    except Exception as e:
+        print(f"Error fetching info: {e}")
+    return payload
+
+
+@app.get("/info/{song_name}")
+async def get_song_info(request: Request, song_name: str):
+    enforce_rate_limit(request, "info", 30, 60)
+    user_id, token = ensure_session(request)
+    song_name = sanitize_song_name(song_name)
+    payload = {"title": song_name, "artist": "Unknown", "thumbnail": ""}
+    try:
+        payload = fetch_track_info(song_name)
     except Exception as e:
         print(f"Error fetching info: {e}")
     return attach_session_if_needed(JSONResponse(payload), request, token)
@@ -706,6 +717,17 @@ async def custom_404_handler(request: Request, exc: HTTPException):
     </html>
     """
     return HTMLResponse(content=html_content, status_code=404)
+
+# Party mode (TV slideshow kiosk + phone remote). Wired last so the resolver and
+# metadata helpers above already exist; party.py never imports this module back.
+party.configure(
+    resolve_song_path=get_song_path,
+    fetch_song_info=fetch_track_info,
+    resolve_video_id=prefetch_audio,
+    is_cached=is_cached,
+)
+party.mount(app)
+
 
 if __name__ == "__main__":
     import uvicorn
