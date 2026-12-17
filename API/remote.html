@@ -81,6 +81,18 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
 #nowArt { width: 46px; height: 46px; border-radius: 10px; background: #1c1c20; object-fit: cover; flex: 0 0 46px; }
 #nowMeta { flex: 1; min-width: 0; }
 #nowLabel { font-size: 10px; color: #6c6c77; letter-spacing: 0.14em; }
+#timeLeft { color: #81F7E5; letter-spacing: 0.06em; }
+#nowRow .btn { padding: 9px 12px; }
+
+#progressTrack {
+    height: 3px; border-radius: 2px; background: #22222a;
+    margin-top: 10px; overflow: hidden;
+}
+#progressFill {
+    height: 100%; width: 0%; background: #81F7E5;
+    transition: width 1s linear;
+}
+#progressTrack.idle #progressFill { width: 0%; transition: none; }
 #nowTitle { font-size: 15px; font-weight: 600; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #nowArtist { font-size: 12px; color: #81F7E5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #queueLine { font-size: 12px; color: #6c6c77; margin-top: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -120,12 +132,16 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
     <div id="nowRow">
         <img id="nowArt" alt="">
         <div id="nowMeta">
-            <div id="nowLabel">NOW PLAYING ON TV</div>
+            <div id="nowLabel">NOW PLAYING ON TV<span id="timeLeft"></span></div>
             <div id="nowTitle">Nothing playing</div>
             <div id="nowArtist"></div>
         </div>
-        <button id="skip" class="btn ghost" type="button">Skip</button>
+        <div class="actions">
+            <button id="pause" class="btn ghost" type="button" disabled>Pause</button>
+            <button id="skip" class="btn ghost" type="button" disabled>Skip</button>
+        </div>
     </div>
+    <div id="progressTrack"><div id="progressFill"></div></div>
     <div id="queueLine"></div>
 </div>
 
@@ -146,6 +162,10 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
     var nowTitle = document.getElementById("nowTitle");
     var nowArtist = document.getElementById("nowArtist");
     var skipBtn = document.getElementById("skip");
+    var pauseBtn = document.getElementById("pause");
+    var timeLeft = document.getElementById("timeLeft");
+    var progressTrack = document.getElementById("progressTrack");
+    var progressFill = document.getElementById("progressFill");
     var queueLine = document.getElementById("queueLine");
     var link = document.getElementById("link");
 
@@ -350,6 +370,21 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
         });
     }
 
+    pauseBtn.addEventListener("click", function () {
+        /* Send the state we want, not a blind toggle, so two guests tapping at
+           once cannot cancel each other out. */
+        var wantPaused = !clock.paused;
+        pauseBtn.disabled = true;
+        api("POST", "/api/party/pause", { paused: wantPaused }).then(function (response) {
+            if (!response.ok) { throw new Error("HTTP " + response.status); }
+            setPaused(wantPaused);
+            clock.at = Date.now();
+            tickClock();
+        })["catch"](function () {
+            showToast("Could not reach the TV.", true);
+        })["finally"](function () { pauseBtn.disabled = false; });
+    });
+
     skipBtn.addEventListener("click", function () {
         skipBtn.disabled = true;
         api("POST", "/api/party/skip", {}).then(function (response) {
@@ -368,13 +403,64 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
             nowArtist.textContent = "";
             nowArt.removeAttribute("src");
             skipBtn.disabled = true;
+            pauseBtn.disabled = true;
+            setProgress(0, 0, false);
             return;
         }
         nowTitle.textContent = track.title || track.song || "";
         nowArtist.textContent = track.artist || "";
         if (track.thumbnail) { nowArt.src = track.thumbnail; } else { nowArt.removeAttribute("src"); }
         skipBtn.disabled = false;
+        pauseBtn.disabled = false;
     }
+
+    /* ---------- remaining time ---------- */
+
+    /* The TV reports its position every few seconds; between reports we count
+       down locally, so the readout ticks every second without extra traffic. */
+    var clock = { position: 0, duration: 0, at: 0, paused: false, active: false };
+
+    function formatClock(seconds) {
+        var whole = Math.max(0, Math.round(seconds));
+        var minutes = Math.floor(whole / 60);
+        var rest = whole % 60;
+        return minutes + ":" + (rest < 10 ? "0" : "") + rest;
+    }
+
+    function setPaused(paused) {
+        clock.paused = !!paused;
+        pauseBtn.textContent = clock.paused ? "Play" : "Pause";
+    }
+
+    function setProgress(position, duration, paused) {
+        clock.position = position || 0;
+        clock.duration = duration || 0;
+        clock.at = Date.now();
+        clock.active = clock.duration > 0;
+        setPaused(paused);
+        tickClock();
+    }
+
+    function tickClock() {
+        if (!clock.active) {
+            timeLeft.textContent = clock.paused ? "  ·  PAUSED" : "";
+            progressTrack.className = "idle";
+            progressFill.style.width = "0%";
+            return;
+        }
+        progressTrack.className = "";
+
+        var elapsed = clock.paused ? 0 : (Date.now() - clock.at) / 1000;
+        var position = Math.min(clock.duration, clock.position + elapsed);
+        var remaining = Math.max(0, clock.duration - position);
+
+        timeLeft.textContent = clock.paused
+            ? "  ·  PAUSED"
+            : "  ·  " + formatClock(remaining) + " LEFT";
+        progressFill.style.width = ((position / clock.duration) * 100).toFixed(2) + "%";
+    }
+
+    setInterval(tickClock, 1000);
 
     function renderQueue(queue) {
         if (!queue || queue.length === 0) {
@@ -414,10 +500,28 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
             if (message.type === "hello") {
                 renderNow(message.current_track);
                 renderQueue(message.queue);
+                if (message.progress) {
+                    setProgress(message.progress.position, message.progress.duration, message.paused);
+                }
                 return;
             }
             if (message.type === "play") {
                 renderNow(message.track);
+                setProgress(0, (message.track && message.track.duration) || 0, false);
+                return;
+            }
+            if (message.type === "progress") {
+                setProgress(message.position, message.duration, message.paused);
+                return;
+            }
+            if (message.type === "pause" || message.type === "resume") {
+                if (message.progress) {
+                    setProgress(message.progress.position, message.progress.duration, message.paused);
+                } else {
+                    setPaused(message.paused);
+                    clock.at = Date.now();
+                    tickClock();
+                }
                 return;
             }
             if (message.type === "skip") {
@@ -457,6 +561,9 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
             if (!state) { return; }
             renderNow(state.current_track);
             renderQueue(state.queue);
+            if (state.progress) {
+                setProgress(state.progress.position, state.progress.duration, state.paused);
+            }
             var sub = document.getElementById("sub");
             if (state.clients && state.clients.tv === 0) {
                 sub.textContent = "Waiting for the TV to open /party";

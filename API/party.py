@@ -21,6 +21,7 @@ import os
 import random
 import re
 import time
+from typing import Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -110,6 +111,11 @@ class PlayRequest(BaseModel):
     song: str
 
 
+class PauseRequest(BaseModel):
+    # Omitted means "toggle whatever the TV is doing now".
+    paused: Optional[bool] = None
+
+
 class PartyHub:
     """In-memory fan-out for the TV and the phones. One party, one process."""
 
@@ -118,6 +124,10 @@ class PartyHub:
         self._lock_instance = None
         self.current_track = None
         self.queue = []
+        self.paused = False
+        # Last position the TV reported. `at` lets a phone interpolate between
+        # updates instead of the TV having to send one every second.
+        self.progress = {"position": 0.0, "duration": 0.0, "at": 0.0}
 
     @property
     def _lock(self):
@@ -163,6 +173,35 @@ class PartyHub:
     async def set_track(self, track):
         async with self._lock:
             self.current_track = track
+            self.paused = False
+            self.progress = {
+                "position": 0.0,
+                "duration": float((track or {}).get("duration") or 0.0),
+                "at": time.time(),
+            }
+
+    async def set_paused(self, paused):
+        async with self._lock:
+            self.paused = bool(paused)
+            # Freeze the clock where it is, so phones stop counting down.
+            self.progress["at"] = time.time()
+            return self.paused
+
+    async def toggle_paused(self):
+        async with self._lock:
+            self.paused = not self.paused
+            self.progress["at"] = time.time()
+            return self.paused
+
+    async def set_progress(self, position, duration, paused):
+        async with self._lock:
+            self.progress = {
+                "position": position,
+                "duration": duration,
+                "at": time.time(),
+            }
+            self.paused = paused
+            return dict(self.progress)
 
     async def add_to_queue(self, entry):
         async with self._lock:
@@ -182,6 +221,8 @@ class PartyHub:
             return {
                 "current_track": self.current_track,
                 "queue": list(self.queue),
+                "paused": self.paused,
+                "progress": dict(self.progress),
             }
 
 
@@ -392,6 +433,8 @@ async def party_state(request: Request):
     payload = {
         "current_track": snapshot["current_track"],
         "queue": snapshot["queue"],
+        "paused": snapshot["paused"],
+        "progress": snapshot["progress"],
         "clients": counts,
         "photos": len(_list_photos()),
         "remote_url": _remote_url(),
@@ -429,6 +472,26 @@ async def party_queue(request: Request, body: PlayRequest):
     return JSONResponse({"status": "queued", "entry": entry, "queue": snapshot["queue"]})
 
 
+@router.post("/api/party/pause")
+async def party_pause(request: Request, body: Optional[PauseRequest] = None):
+    enforce_rate_limit(request, "party_pause", 30, 60)
+    require_session(request)
+
+    desired = body.paused if body is not None else None
+    if desired is None:
+        paused = await hub.toggle_paused()
+    else:
+        paused = await hub.set_paused(desired)
+
+    snapshot = await hub.snapshot()
+    await hub.broadcast({
+        "type": "pause" if paused else "resume",
+        "paused": paused,
+        "progress": snapshot["progress"],
+    })
+    return JSONResponse({"status": "paused" if paused else "playing", "paused": paused})
+
+
 @router.post("/api/party/skip")
 async def party_skip(request: Request):
     enforce_rate_limit(request, "party_skip", 20, 60)
@@ -442,7 +505,17 @@ async def party_skip(request: Request):
     return JSONResponse({"status": "skipped", "track": None})
 
 
-async def _handle_client_message(raw):
+def _as_seconds(value, ceiling=24 * 60 * 60):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if number != number or number in (float("inf"), float("-inf")):  # NaN / Infinity
+        return 0.0
+    return max(0.0, min(number, ceiling))
+
+
+async def _handle_client_message(raw, role):
     if not raw or len(raw) > MAX_WS_MESSAGE:
         return
     try:
@@ -451,8 +524,29 @@ async def _handle_client_message(raw):
         return
     if not isinstance(message, dict):
         return
-    if message.get("type") == "track_ended":
+
+    kind = message.get("type")
+
+    if kind == "track_ended":
         await _play_next_from_queue()
+        return
+
+    if kind == "progress":
+        # Only the TV is actually playing audio, so only the TV may report the
+        # clock. Otherwise any phone could drive the countdown on every screen.
+        if role != "tv":
+            return
+        progress = await hub.set_progress(
+            _as_seconds(message.get("position")),
+            _as_seconds(message.get("duration")),
+            bool(message.get("paused")),
+        )
+        await hub.broadcast({
+            "type": "progress",
+            "position": progress["position"],
+            "duration": progress["duration"],
+            "paused": bool(message.get("paused")),
+        })
 
 
 @router.websocket("/ws/party")
@@ -484,10 +578,12 @@ async def party_socket(websocket: WebSocket):
             "role": role,
             "current_track": snapshot["current_track"],
             "queue": snapshot["queue"],
+            "paused": snapshot["paused"],
+            "progress": snapshot["progress"],
         })
         while True:
             raw = await websocket.receive_text()
-            await _handle_client_message(raw)
+            await _handle_client_message(raw, role)
     except WebSocketDisconnect:
         pass
     except Exception as error:

@@ -13,11 +13,18 @@ on one LAN origin. No Next.js build, no `hls.js`, no second port.
 | Live state | `GET /api/party/state` |
 | Play on TV | `POST /api/party/play` `{"song": "<query or videoId>"}` |
 | Add to queue | `POST /api/party/queue` `{"song": "..."}` |
+| Pause / resume | `POST /api/party/pause` `{"paused": true}` (omit `paused` to toggle) |
 | Skip | `POST /api/party/skip` |
 | Realtime events | `WS /ws/party?role=tv|remote&token=<session token>` |
 
-Events pushed to every client: `hello` (on connect, carries `current_track` and
-`queue`), `play`, `skip`, `queue_update`.
+Events pushed to every client: `hello` (on connect, carries `current_track`,
+`queue`, `paused` and `progress`), `play`, `pause`, `resume`, `skip`,
+`queue_update`, `progress`.
+
+The TV is the only client that knows the real playback clock, so it sends
+`{"type":"progress","position","duration","paused"}` up the same socket every 3
+seconds; the server fans it out and the phones interpolate between updates to
+count down once a second. Progress from any client other than the TV is ignored.
 
 ## 1. Prepare the photos
 

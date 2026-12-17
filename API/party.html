@@ -136,6 +136,7 @@ body { color: #fff; font-family: sans-serif; }
     var SLIDE_MS = 8000;
     var PHOTO_REFRESH_MS = 300000;
     var RECONNECT_MS = 3000;
+    var PROGRESS_EVERY_TICKS = 3;   /* report position to the server every 3s */
     var TOKEN_KEY = "zizoPartyToken";
     /* 44-byte silent WAV: played inside the Start Party click so the TV browser
        marks the <audio> element as user-activated and later programmatic
@@ -166,6 +167,8 @@ body { color: #fff; font-family: sans-serif; }
     var reconnectTimer = null;
     var token = "";
     var currentTrack = null;
+    var playLabel = "PLAYING";
+    var progressTicks = 0;
 
     function setStatus(text, warn) {
         if (!text) {
@@ -275,6 +278,8 @@ body { color: #fff; font-family: sans-serif; }
     function playTrack(track) {
         renderTrack(track);
         if (!track || !track.url) { return; }
+        playLabel = "LOADING";
+        progressTicks = 0;
         setPlayState("LOADING");
         audio.src = track.url;
         var attempt = audio.play();
@@ -287,13 +292,55 @@ body { color: #fff; font-family: sans-serif; }
         }
     }
 
-    audio.addEventListener("playing", function () { setPlayState("PLAYING"); });
-    audio.addEventListener("waiting", function () { setPlayState("BUFFERING"); });
+    /* ---------- progress ---------- */
+
+    function remainingText() {
+        var duration = audio.duration;
+        if (!duration || duration !== duration || duration === Infinity) { return ""; }
+        var left = Math.max(0, Math.round(duration - audio.currentTime));
+        var minutes = Math.floor(left / 60);
+        var seconds = left % 60;
+        return minutes + ":" + (seconds < 10 ? "0" : "") + seconds + " LEFT";
+    }
+
+    function renderPlayState() {
+        if (!currentTrack) { setPlayState(""); return; }
+        var left = remainingText();
+        var label = audio.paused ? "PAUSED" : (playLabel || "PLAYING");
+        setPlayState(left ? label + "  \u00B7  " + left : label);
+    }
+
+    function reportProgress() {
+        if (!currentTrack) { return; }
+        var duration = audio.duration;
+        send({
+            type: "progress",
+            position: audio.currentTime || 0,
+            duration: (duration && duration === duration && duration !== Infinity) ? duration : 0,
+            paused: !!audio.paused
+        });
+    }
+
+    audio.addEventListener("playing", function () { playLabel = "PLAYING"; renderPlayState(); reportProgress(); });
+    audio.addEventListener("waiting", function () { playLabel = "BUFFERING"; renderPlayState(); });
+    audio.addEventListener("pause", function () { renderPlayState(); reportProgress(); });
+    audio.addEventListener("play", function () { renderPlayState(); });
+    audio.addEventListener("loadedmetadata", function () { renderPlayState(); reportProgress(); });
     audio.addEventListener("error", function () { setPlayState("PLAYBACK ERROR"); });
     audio.addEventListener("ended", function () {
         setPlayState("");
         send({ type: "track_ended" });
     });
+
+    /* One timer for the whole page: refresh the countdown and tell the server
+       where we are. The text node is only touched when it actually changes, so
+       a slow TV is not re-laying-out every second for nothing. */
+    setInterval(function () {
+        if (!currentTrack) { return; }
+        renderPlayState();
+        progressTicks++;
+        if (progressTicks % PROGRESS_EVERY_TICKS === 0) { reportProgress(); }
+    }, 1000);
 
     /* ---------- websocket ---------- */
 
@@ -336,6 +383,25 @@ body { color: #fff; font-family: sans-serif; }
             }
             if (message.type === "play") {
                 playTrack(message.track);
+                return;
+            }
+            if (message.type === "pause") {
+                audio.pause();
+                renderPlayState();
+                return;
+            }
+            if (message.type === "resume") {
+                if (currentTrack) {
+                    var resumed = audio.play();
+                    if (resumed && resumed["catch"]) {
+                        resumed["catch"](function () {
+                            setPlayState("PRESS OK TO ALLOW AUDIO");
+                            gate.style.display = "block";
+                            started = false;
+                        });
+                    }
+                }
+                renderPlayState();
                 return;
             }
             if (message.type === "skip") {
