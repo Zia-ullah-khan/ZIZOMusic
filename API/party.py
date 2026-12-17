@@ -376,7 +376,10 @@ async def party_qr(request: Request):
     return Response(
         content=markup,
         media_type="image/svg+xml",
-        headers={"Cache-Control": "public, max-age=300"},
+        # no-store, not max-age: encoding takes about a millisecond, and a cached
+        # QR that survives a config change sends every guest to the wrong host.
+        # Cloudflare also edge-caches .svg by default, which no-store prevents.
+        headers={"Cache-Control": "no-store, must-revalidate"},
     )
 
 

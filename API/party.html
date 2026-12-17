@@ -111,7 +111,7 @@ body { color: #fff; font-family: sans-serif; }
 </div>
 
 <div id="qrBox">
-    <img id="qrImg" src="/api/party/qr.svg" alt="QR code to the phone remote">
+    <img id="qrImg" alt="QR code to the phone remote">
     <p>SCAN TO ADD SONGS</p>
     <span id="qrUrl"></span>
 </div>
@@ -155,6 +155,7 @@ body { color: #fff; font-family: sans-serif; }
     var npArtist = document.getElementById("npArtist");
     var npState = document.getElementById("npState");
     var qrUrl = document.getElementById("qrUrl");
+    var qrImg = document.getElementById("qrImg");
 
     var photos = [];
     var photoIndex = 0;
@@ -406,6 +407,10 @@ body { color: #fff; font-family: sans-serif; }
     /* ---------- boot ---------- */
 
     function boot() {
+        /* Unique query each load, so a proxy or CDN that ignores no-store can
+           never hand the TV a QR for a host we no longer use. */
+        qrImg.src = "/api/party/qr.svg?v=" + (new Date()).getTime();
+
         /* Caption comes from the server so it always matches the QR payload,
            which is the public API host rather than whatever host loaded /party. */
         request("GET", "/api/party/state", null, function (data) {
