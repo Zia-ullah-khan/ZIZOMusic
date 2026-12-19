@@ -12,14 +12,17 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #070708; }
 body { color: #fff; font-family: sans-serif; }
 
 #stage { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #070708; }
-#stage img {
+#stage img,
+#stage video {
     position: absolute; top: 0; left: 0;
     width: 100%; height: 100%;
     object-fit: contain;
     opacity: 0;
     transition: opacity 1s ease;
+    background: #070708;
 }
-#stage img.active { opacity: 1; }
+#stage img.active,
+#stage video.active { opacity: 1; }
 
 #noPhotos {
     position: absolute; top: 50%; left: 0; width: 100%;
@@ -95,9 +98,11 @@ body { color: #fff; font-family: sans-serif; }
 <div id="stage">
     <img id="imgA" alt="">
     <img id="imgB" alt="">
+    <!-- muted + playsinline: party clips must never talk over the music -->
+    <video id="vid" muted playsinline preload="auto"></video>
 </div>
 
-<p id="noPhotos">No photos yet.<br>Drop 1080p JPEGs into party_1080p/</p>
+<p id="noPhotos">Nothing to show yet.<br>Drop 1080p JPEGs or clips into party_1080p/</p>
 
 <div id="status"></div>
 
@@ -133,7 +138,11 @@ body { color: #fff; font-family: sans-serif; }
 (function () {
     "use strict";
 
-    var SLIDE_MS = 8000;
+    var SLIDE_MS = 4000;
+    var FADE_MS = 1000;               /* must match the CSS opacity transition */
+    var CLIP_MAX_MS = 600000;          /* longest a single clip may hold the screen */
+    var CLIP_LOAD_TIMEOUT_MS = 12000; /* give up on a clip that will not load */
+    var VIDEO_RE = /\.(mp4|m4v|mov|webm)$/i;
     var PHOTO_REFRESH_MS = 300000;
     var RECONNECT_MS = 3000;
     var PROGRESS_EVERY_TICKS = 3;   /* report position to the server every 3s */
@@ -145,6 +154,7 @@ body { color: #fff; font-family: sans-serif; }
 
     var imgA = document.getElementById("imgA");
     var imgB = document.getElementById("imgB");
+    var vid = document.getElementById("vid");
     var audio = document.getElementById("audio");
     var gate = document.getElementById("gate");
     var startBtn = document.getElementById("startBtn");
@@ -162,6 +172,8 @@ body { color: #fff; font-family: sans-serif; }
     var photoIndex = 0;
     var showingA = true;
     var slideTimer = null;
+    var slideGen = 0;
+    var slideRunning = false;
     var started = false;
     var socket = null;
     var reconnectTimer = null;
@@ -201,37 +213,145 @@ body { color: #fff; font-family: sans-serif; }
 
     /* ---------- slideshow ---------- */
 
-    function showNext(retries) {
-        if (photos.length === 0) { return; }
-        var attemptsLeft = typeof retries === "number" ? retries : Math.min(photos.length, 5);
+    function isVideo(url) {
+        return VIDEO_RE.test(url.split("?")[0]);
+    }
+
+    /* Every advance takes a ticket. Late callbacks from a slide we have already
+       moved past (a video that loads after we gave up, an "ended" that races the
+       cap timer) check their ticket and do nothing. */
+    function ticket() {
+        slideGen += 1;
+        return slideGen;
+    }
+
+    function scheduleNext(ms) {
+        if (slideTimer) { clearTimeout(slideTimer); }
+        slideTimer = setTimeout(function () { showNext(); }, ms);
+    }
+
+    function stopVideo() {
+        if (!vid.getAttribute("src")) { return; }
+        try {
+            vid.pause();
+            vid.removeAttribute("src");
+            /* Releases the decoder; Tizen has little memory to spare. */
+            vid.load();
+        } catch (e) { /* ignore */ }
+    }
+
+    function activate(layer) {
+        imgA.className = layer === imgA ? "active" : "";
+        imgB.className = layer === imgB ? "active" : "";
+        vid.className = layer === vid ? "active" : "";
+        if (layer !== vid) {
+            /* Tear the video down only once it has finished fading out, so the
+               clip's last frame crossfades instead of cutting to black. The
+               check re-runs at fire time, so a clip that became active in the
+               meantime is left alone. */
+            setTimeout(function () {
+                if (vid.className !== "active") { stopVideo(); }
+            }, FADE_MS + 100);
+        }
+    }
+
+    function showPhoto(url, attemptsLeft, gen) {
         var incoming = showingA ? imgB : imgA;
-        var outgoing = showingA ? imgA : imgB;
-        var url = photos[photoIndex % photos.length];
-        photoIndex = (photoIndex + 1) % photos.length;
 
         /* Decode the next photo before swapping, so the crossfade never shows a
            half-painted image on a slow decoder. */
         var preload = new Image();
         preload.onload = function () {
+            if (gen !== slideGen) { return; }
             incoming.src = url;
-            incoming.className = "active";
-            outgoing.className = "";
+            activate(incoming);
             showingA = !showingA;
+            scheduleNext(SLIDE_MS);
         };
         preload.onerror = function () {
+            if (gen !== slideGen) { return; }
             /* A deleted file should not stall the show, but a folder full of
                broken files must not spin either. */
-            if (attemptsLeft > 1) { showNext(attemptsLeft - 1); }
+            if (attemptsLeft > 1) { showNext(attemptsLeft - 1); } else { scheduleNext(SLIDE_MS); }
         };
         preload.src = url;
     }
 
-    function startSlideshow() {
-        if (slideTimer) { clearInterval(slideTimer); }
+    function showVideo(url, attemptsLeft, gen) {
+        var settled = false;
+
+        var fail = function () {
+            if (gen !== slideGen || settled) { return; }
+            settled = true;
+            /* Unplayable codec or missing file: move on rather than hold the
+               screen on a black frame. */
+            if (attemptsLeft > 1) { showNext(attemptsLeft - 1); } else { scheduleNext(SLIDE_MS); }
+        };
+
+        var ready = function () {
+            if (gen !== slideGen || settled) { return; }
+            settled = true;
+            activate(vid);
+            var attempt = vid.play();
+            if (attempt && attempt["catch"]) {
+                attempt["catch"](function () { if (gen === slideGen) { scheduleNext(SLIDE_MS); } });
+            }
+            /* Run for the clip's own length, capped so one long video cannot
+               park the slideshow. `ended` usually fires first. */
+            var length = (vid.duration && vid.duration === vid.duration && vid.duration !== Infinity)
+                ? vid.duration * 1000 + 400
+                : CLIP_MAX_MS;
+            scheduleNext(Math.min(CLIP_MAX_MS, Math.max(SLIDE_MS, length)));
+        };
+
+        vid.onloadeddata = ready;
+        vid.onerror = fail;
+        vid.onended = function () {
+            if (gen !== slideGen) { return; }
+            showNext();
+        };
+        /* Belt and braces: if neither loadeddata nor error ever fires (a stalled
+           read off a slow disk), give up and keep the show moving. */
+        setTimeout(function () { if (!settled) { fail(); } }, CLIP_LOAD_TIMEOUT_MS);
+
+        vid.muted = true;        /* set again here: the music must keep playing */
+        vid.src = url;
+        try { vid.load(); } catch (e) { /* ignore */ }
+    }
+
+    /* Jump straight to the next clip in the rotation, for testing video. */
+    function jumpToClip() {
         if (photos.length === 0) { return; }
+        for (var i = 0; i < photos.length; i++) {
+            var index = (photoIndex + i) % photos.length;
+            if (isVideo(photos[index])) {
+                photoIndex = index;
+                showNext();
+                return;
+            }
+        }
+        setStatus("NO CLIPS IN THE FOLDER", true);
+        setTimeout(function () { setStatus(""); }, 4000);
+    }
+
+    function showNext(retries) {
+        /* Any pending advance is void now: without this, a timer from the slide
+           we are leaving could fire mid-load and skip the one we just chose. */
+        if (slideTimer) { clearTimeout(slideTimer); slideTimer = null; }
+        if (photos.length === 0) { slideRunning = false; return; }
+        var attemptsLeft = typeof retries === "number" ? retries : Math.min(photos.length, 5);
+        var url = photos[photoIndex % photos.length];
+        photoIndex = (photoIndex + 1) % photos.length;
+
+        var gen = ticket();
+        if (isVideo(url)) { showVideo(url, attemptsLeft, gen); } else { showPhoto(url, attemptsLeft, gen); }
+    }
+
+    function startSlideshow() {
+        if (slideTimer) { clearTimeout(slideTimer); }
+        if (photos.length === 0) { slideRunning = false; return; }
+        slideRunning = true;
         showNext();
-        /* Wrapped: some browsers pass a lateness argument to interval callbacks. */
-        slideTimer = setInterval(function () { showNext(); }, SLIDE_MS);
     }
 
     function loadPhotos(thenStart) {
@@ -243,7 +363,7 @@ body { color: #fff; font-family: sans-serif; }
                 /* Also start here when the list only arrives after Start Party
                    was pressed, or when photos appear in a folder that was
                    empty at boot. */
-                if (thenStart || (started && !slideTimer)) { startSlideshow(); }
+                if (thenStart || (started && !slideRunning)) { startSlideshow(); }
             } else {
                 photos = [];
                 noPhotos.style.display = "block";
@@ -402,6 +522,10 @@ body { color: #fff; font-family: sans-serif; }
                     }
                 }
                 renderPlayState();
+                return;
+            }
+            if (message.type === "jump_clip") {
+                jumpToClip();
                 return;
             }
             if (message.type === "skip") {

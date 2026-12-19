@@ -24,7 +24,10 @@ typing-inspection==0.4.2
 typing_extensions==4.15.0
 urllib3==2.6.0
 uvicorn==0.38.0
-websocket==0.2.1
+# uvicorn needs this to serve WebSockets (/ws/party, /ws/stream); without it
+# every upgrade request is answered with a 404.
+websockets>=15.0
+
 YouTubeMusicAPI==2.9.1
 # Not pinned: YouTube breaks extraction every few weeks, and a stale pin is
 # what took playback down. Keep these upgraded whenever downloads start failing.

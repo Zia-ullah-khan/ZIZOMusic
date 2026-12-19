@@ -48,6 +48,10 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PHOTO_DIR = os.environ.get("ZIZO_PARTY_PHOTOS_DIR", "./party_1080p")
 PHOTO_ROUTE = "/party-photos"
 PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+# Clips shot at the party go in the same folder and join the rotation. The TV
+# plays them muted so the music keeps running underneath.
+VIDEO_EXTENSIONS = (".mp4", ".m4v", ".mov", ".webm")
+MEDIA_EXTENSIONS = PHOTO_EXTENSIONS + VIDEO_EXTENSIONS
 PHOTO_CACHE_TTL = 15
 
 MAX_QUEUE = 50
@@ -231,7 +235,12 @@ hub = PartyHub()
 _photo_cache = {"at": 0.0, "photos": []}
 
 
-def _list_photos():
+def _list_media():
+    """Photos and clips from the party folder, as served URLs.
+
+    The TV tells the two apart by file extension, so the payload stays a plain
+    list of strings.
+    """
     now = time.time()
     if _photo_cache["photos"] and now - _photo_cache["at"] < PHOTO_CACHE_TTL:
         return list(_photo_cache["photos"])
@@ -242,19 +251,23 @@ def _list_photos():
         print(f"Party photos unavailable: {error}")
         return []
 
-    photos = []
+    media = []
     for name in sorted(names):
         if name.startswith("."):
             continue
-        if not name.lower().endswith(PHOTO_EXTENSIONS):
+        if not name.lower().endswith(MEDIA_EXTENSIONS):
             continue
         if not os.path.isfile(os.path.join(PHOTO_DIR, name)):
             continue
-        photos.append(f"{PHOTO_ROUTE}/{quote(name)}")
+        media.append(f"{PHOTO_ROUTE}/{quote(name)}")
 
     _photo_cache["at"] = now
-    _photo_cache["photos"] = photos
-    return list(photos)
+    _photo_cache["photos"] = media
+    return list(media)
+
+
+def _count_videos(media):
+    return sum(1 for url in media if url.lower().endswith(VIDEO_EXTENSIONS))
 
 
 def _page(filename):
@@ -397,10 +410,12 @@ async def remote_page():
 @router.get("/api/party/photos")
 async def party_photos(request: Request):
     enforce_rate_limit(request, "party_photos", 60, 60)
-    photos = _list_photos()
-    random.shuffle(photos)
+    media = _list_media()
+    random.shuffle(media)
+    videos = _count_videos(media)
+    # `photos` holds both stills and clips; the TV branches on the extension.
     return JSONResponse(
-        {"photos": photos, "count": len(photos)},
+        {"photos": media, "count": len(media), "videos": videos},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -430,13 +445,16 @@ async def party_state(request: Request):
     user_id, token = ensure_session(request)
     snapshot = await hub.snapshot()
     counts = await hub.counts()
+    media = _list_media()
+    video_count = _count_videos(media)
     payload = {
         "current_track": snapshot["current_track"],
         "queue": snapshot["queue"],
         "paused": snapshot["paused"],
         "progress": snapshot["progress"],
         "clients": counts,
-        "photos": len(_list_photos()),
+        "photos": len(media) - video_count,
+        "videos": video_count,
         "remote_url": _remote_url(),
     }
     return attach_session_if_needed(
@@ -490,6 +508,21 @@ async def party_pause(request: Request, body: Optional[PauseRequest] = None):
         "progress": snapshot["progress"],
     })
     return JSONResponse({"status": "paused" if paused else "playing", "paused": paused})
+
+
+@router.post("/api/party/next-clip")
+async def party_next_clip(request: Request):
+    """Jump the TV slideshow to the next video clip. Handy for testing clips
+    without waiting for the rotation to reach one."""
+    enforce_rate_limit(request, "party_clip", 30, 60)
+    require_session(request)
+
+    clips = _count_videos(_list_media())
+    if not clips:
+        raise HTTPException(status_code=404, detail="No clips in the slideshow folder")
+
+    await hub.broadcast({"type": "jump_clip"})
+    return JSONResponse({"status": "jumping", "clips": clips})
 
 
 @router.post("/api/party/skip")

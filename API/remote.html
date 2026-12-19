@@ -43,6 +43,10 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
     font-size: 20px; cursor: pointer; display: none;
 }
 
+#tvTools { display: flex; align-items: center; gap: 10px; padding: 4px 2px 10px; }
+#tvTools .btn { font-size: 12px; padding: 8px 13px; }
+#clipNote { font-size: 12px; color: #6c6c77; }
+
 #hint { font-size: 13px; color: #6c6c77; padding: 28px 4px; text-align: center; line-height: 1.6; }
 #hint b { color: #c9c9d1; font-weight: 600; }
 
@@ -122,6 +126,11 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
     <button id="clear" type="button" aria-label="Clear">&times;</button>
 </div>
 
+<div id="tvTools">
+    <button id="nextClip" class="btn ghost" type="button">Skip to a video</button>
+    <span id="clipNote"></span>
+</div>
+
 <div id="results"></div>
 <div id="hint">Type a song name, then tap <b>Play</b> to start it on the TV<br>or <b>+</b> to add it to the queue.</div>
 <div id="link"></div>
@@ -163,6 +172,8 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
     var nowArtist = document.getElementById("nowArtist");
     var skipBtn = document.getElementById("skip");
     var pauseBtn = document.getElementById("pause");
+    var nextClipBtn = document.getElementById("nextClip");
+    var clipNote = document.getElementById("clipNote");
     var timeLeft = document.getElementById("timeLeft");
     var progressTrack = document.getElementById("progressTrack");
     var progressFill = document.getElementById("progressFill");
@@ -370,6 +381,17 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
         });
     }
 
+    nextClipBtn.addEventListener("click", function () {
+        nextClipBtn.disabled = true;
+        api("POST", "/api/party/next-clip", {}).then(function (response) {
+            if (response.status === 404) { showToast("No clips in the slideshow folder.", true); return; }
+            if (!response.ok) { throw new Error("HTTP " + response.status); }
+            showToast("Jumping to a clip on the TV", false);
+        })["catch"](function () {
+            showToast("Could not reach the TV.", true);
+        })["finally"](function () { nextClipBtn.disabled = false; });
+    });
+
     pauseBtn.addEventListener("click", function () {
         /* Send the state we want, not a blind toggle, so two guests tapping at
            once cannot cancel each other out. */
@@ -564,6 +586,7 @@ header p { font-size: 13px; color: #6c6c77; margin-top: 4px; }
             if (state.progress) {
                 setProgress(state.progress.position, state.progress.duration, state.paused);
             }
+            clipNote.textContent = (state.videos || 0) + " clip" + (state.videos === 1 ? "" : "s") + " - " + (state.photos || 0) + " photos";
             var sub = document.getElementById("sub");
             if (state.clients && state.clients.tv === 0) {
                 sub.textContent = "Waiting for the TV to open /party";

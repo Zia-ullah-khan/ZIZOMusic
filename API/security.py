@@ -83,7 +83,11 @@ def _is_private_ipv4(address):
         parsed = ipaddress.ip_address(address)
     except ValueError:
         return False
-    return parsed.version == 4 and parsed.is_private and not parsed.is_loopback
+    if parsed.version != 4 or not parsed.is_private:
+        return False
+    # Loopback is already allowed; link-local (169.254.x.x) is what a disconnected
+    # or virtual adapter self-assigns, so it would only add noise to the allowlist.
+    return not parsed.is_loopback and not parsed.is_link_local
 
 
 def lan_hosts():
